@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env
+venv/
+.venv/
+env/
+
+# Credentials & secrets
+*.key
+*.pem
+secrets.py
+credentials.py
+config.local.py
+.env.local
+
+# Robinhood / broker credentials
+robin_stocks.pickle
+robinhood.pickle
+*.pickle
+
+# Logs
+*.log
+logs/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp

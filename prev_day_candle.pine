@@ -1,0 +1,75 @@
+//@version=6
+indicator("Previous Daily Candle Projection", overlay=true,
+     max_boxes_count=2, max_lines_count=4, max_labels_count=3)
+
+// === Settings ===
+var string G1 = "Projected Candle"
+offset_bars = input.int(8,  "Bars to right of last bar", minval=1, maxval=200, group=G1)
+width_bars  = input.int(8,  "Candle width (bars)",       minval=2, maxval=50,  group=G1)
+bull_color  = input.color(color.new(#26a69a, 0), "Bullish color", group=G1)
+bear_color  = input.color(color.new(#ef5350, 0), "Bearish color", group=G1)
+
+var string G2 = "S/R Zone"
+show_zone = input.bool(true, "Show PDH/PDL zone",   group=G2)
+col_pdh   = input.color(color.new(color.green, 20), "PDH line color", group=G2)
+col_pdl   = input.color(color.new(color.red,   20), "PDL line color", group=G2)
+zone_fill = input.color(color.new(color.gray,  90), "Zone fill",      group=G2)
+
+// === Previous day OHLC ===
+pd_o = request.security(syminfo.tickerid, "D", open[1],  lookahead=barmerge.lookahead_on)
+pd_h = request.security(syminfo.tickerid, "D", high[1],  lookahead=barmerge.lookahead_on)
+pd_l = request.security(syminfo.tickerid, "D", low[1],   lookahead=barmerge.lookahead_on)
+pd_c = request.security(syminfo.tickerid, "D", close[1], lookahead=barmerge.lookahead_on)
+
+// === Draw only on last bar ===
+if barstate.islast
+    bullish  = pd_c >= pd_o
+    body_col = bullish ? bull_color : bear_color
+    wick_col = color.new(body_col, 10)
+
+    cx_left  = bar_index + offset_bars
+    cx_right = cx_left + width_bars
+    cx_mid   = cx_left + int(width_bars / 2)
+    body_top = math.max(pd_o, pd_c)
+    body_bot = math.min(pd_o, pd_c)
+    far_left  = bar_index - 2000
+
+    // --- PDH/PDL zone ---
+    if show_zone
+        box.new(far_left, pd_h, cx_right + 3, pd_l,
+                border_color=color.new(color.gray, 95),
+                bgcolor=zone_fill, xloc=xloc.bar_index)
+
+        line.new(far_left, pd_h, cx_right + 3, pd_h,
+                 color=col_pdh, width=1, xloc=xloc.bar_index)
+        line.new(far_left, pd_l, cx_right + 3, pd_l,
+                 color=col_pdl, width=1, xloc=xloc.bar_index)
+
+        label.new(cx_left - 1, pd_h,
+                  "Resistance (PDH)  " + str.tostring(pd_h, format.mintick),
+                  color=color.new(color.white, 100), textcolor=color.green,
+                  style=label.style_label_left, size=size.small, xloc=xloc.bar_index)
+        label.new(cx_left - 1, pd_l,
+                  "Support (PDL)  " + str.tostring(pd_l, format.mintick),
+                  color=color.new(color.white, 100), textcolor=color.red,
+                  style=label.style_label_left, size=size.small, xloc=xloc.bar_index)
+
+    // --- Projected candle body ---
+    box.new(cx_left, body_top, cx_right, body_bot,
+            border_color=body_col, border_width=1,
+            bgcolor=body_col, xloc=xloc.bar_index)
+
+    // Upper wick
+    if pd_h > body_top
+        line.new(cx_mid, pd_h, cx_mid, body_top,
+                 color=wick_col, width=2, xloc=xloc.bar_index)
+
+    // Lower wick
+    if pd_l < body_bot
+        line.new(cx_mid, body_bot, cx_mid, pd_l,
+                 color=wick_col, width=2, xloc=xloc.bar_index)
+
+    // "PD" label below candle
+    label.new(cx_mid, body_bot, "PD",
+              color=color.new(color.white, 100), textcolor=color.gray,
+              style=label.style_label_up, size=size.tiny, xloc=xloc.bar_index)

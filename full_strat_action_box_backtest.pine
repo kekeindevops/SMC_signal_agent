@@ -1,0 +1,191 @@
+//@version=6
+strategy("Full Strat Action Box — Backtest", overlay=true,
+         default_qty_type   = strategy.percent_of_equity,
+         default_qty_value  = 10,
+         max_boxes_count    = 500,
+         max_labels_count   = 500,
+         commission_type    = strategy.commission.percent,
+         commission_value   = 0.02,
+         slippage           = 1)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Groups
+// ═══════════════════════════════════════════════════════════════════════════════
+string G_FIL = "Filters"
+string G_STR = "Strategy"
+string G_VIS = "Display"
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Inputs
+// ═══════════════════════════════════════════════════════════════════════════════
+use_3    = input.bool  (true,  "Include 3-Bar breakout entries",    group=G_FIL)
+use_2    = input.bool  (true,  "Include 2U/2D breakout entries",    group=G_FIL)
+use_f2   = input.bool  (true,  "Include Failed 2 entries",          group=G_FIL)
+use_vwap = input.bool  (false, "VWAP filter",                       group=G_FIL)
+rr_ratio = input.float (2.0,   "Risk : Reward", minval=0.5, maxval=10.0, step=0.5, group=G_STR)
+show_lbl = input.bool  (true,  "Show labels",                       group=G_VIS)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Indicators
+// ═══════════════════════════════════════════════════════════════════════════════
+vwap_val   = ta.vwap(close)
+above_vwap = close > vwap_val
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Candle Classification
+// ═══════════════════════════════════════════════════════════════════════════════
+is_3  = high > high[1] and low  < low[1]
+is_2u = high > high[1] and low >= low[1]
+is_2d = low  < low[1]  and high <= high[1]
+
+bull_close = close >= open
+bear_close = close <  open
+
+bull_3  = is_3  and bull_close
+bear_3  = is_3  and bear_close
+bull_2u = is_2u and bull_close
+bear_2d = is_2d and bear_close
+
+failed_2u = is_2u and bear_close
+failed_2d = is_2d and bull_close
+
+f2u_ok = failed_2u and (not use_vwap or not above_vwap)
+f2d_ok = failed_2d and (not use_vwap or above_vwap)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  State  (box tracking)
+// ═══════════════════════════════════════════════════════════════════════════════
+var float watch_h    = na
+var float watch_l    = na
+var bool  watching   = false
+var bool  w_call     = false
+var bool  w_put      = false
+var int   setup_type = 0
+var box   cur_box    = na
+var label cur_lbl    = na
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Main Logic
+// ═══════════════════════════════════════════════════════════════════════════════
+if barstate.isconfirmed
+
+    // ── Failed 2 — enter at next bar open ──
+    if use_f2
+        if f2d_ok
+            risk = math.max(close - low, 0.01)
+            strategy.entry("F2D CALL", strategy.long)
+            strategy.exit("F2D Exit", "F2D CALL",
+                          stop  = low,
+                          limit = close + risk * rr_ratio)
+
+        if f2u_ok
+            risk = math.max(high - close, 0.01)
+            strategy.entry("F2U PUT", strategy.short)
+            strategy.exit("F2U Exit", "F2U PUT",
+                          stop  = high,
+                          limit = close - risk * rr_ratio)
+
+    // ── 3-Bar Action Box ──
+    if is_3
+        can_call = bull_3 and (not use_vwap or above_vwap)
+        can_put  = bear_3 and (not use_vwap or not above_vwap)
+
+        if can_call or can_put
+            if not na(cur_box)
+                box.delete(cur_box)
+            if not na(cur_lbl)
+                label.delete(cur_lbl)
+            b_col   = bull_3 ? color.new(color.green, 80) : color.new(color.red, 80)
+            b_brd   = bull_3 ? color.new(color.green, 20) : color.new(color.red, 20)
+            lbl_col = bull_3 ? color.new(color.green, 20) : color.new(color.red, 20)
+            cur_box := box.new(bar_index, high, bar_index, low,
+                               border_color=b_brd, bgcolor=b_col, border_width=1)
+            if show_lbl
+                cur_lbl := label.new(bar_index, high, "3",
+                                     style=label.style_label_down,
+                                     color=lbl_col, textcolor=color.white, size=size.small)
+            watch_h    := high
+            watch_l    := low
+            watching   := true
+            w_call     := can_call
+            w_put      := can_put
+            setup_type := 3
+
+    // ── 2U / 2D Action Box ──
+    else if is_2u or is_2d
+        can_call = bull_2u and (not use_vwap or above_vwap)
+        can_put  = bear_2d and (not use_vwap or not above_vwap)
+
+        if can_call or can_put
+            if not na(cur_box)
+                box.delete(cur_box)
+            if not na(cur_lbl)
+                label.delete(cur_lbl)
+            b_col   = can_call ? color.new(color.teal,   80) : color.new(color.orange, 80)
+            b_brd   = can_call ? color.new(color.teal,   20) : color.new(color.orange, 20)
+            lbl_col = can_call ? color.new(color.teal,    0) : color.new(color.orange,  0)
+            lbl_txt = can_call ? "2U" : "2D"
+            cur_box := box.new(bar_index, high, bar_index, low,
+                               border_color=b_brd, bgcolor=b_col, border_width=1)
+            if show_lbl
+                cur_lbl := label.new(bar_index, high, lbl_txt,
+                                     style=label.style_label_down,
+                                     color=lbl_col, textcolor=color.white, size=size.small)
+            watch_h    := high
+            watch_l    := low
+            watching   := true
+            w_call     := can_call
+            w_put      := can_put
+            setup_type := 2
+
+    // ── Breakout check ──
+    else if watching
+        if not na(cur_box)
+            box.set_right(cur_box, bar_index)
+
+        if w_call and high > watch_h
+            if use_3 and setup_type == 3
+                risk = math.max(close - watch_l, 0.01)
+                strategy.entry("CALL", strategy.long)
+                strategy.exit("CALL Exit", "CALL",
+                              stop  = watch_l,
+                              limit = close + risk * rr_ratio)
+            if use_2 and setup_type == 2
+                risk = math.max(close - watch_l, 0.01)
+                strategy.entry("2U CALL", strategy.long)
+                strategy.exit("2U Exit", "2U CALL",
+                              stop  = watch_l,
+                              limit = close + risk * rr_ratio)
+            watching   := false
+            w_call     := false
+            w_put      := false
+            watch_h    := na
+            watch_l    := na
+            cur_box    := na
+            cur_lbl    := na
+
+        else if w_put and low < watch_l
+            if use_3 and setup_type == 3
+                risk = math.max(watch_h - close, 0.01)
+                strategy.entry("PUT", strategy.short)
+                strategy.exit("PUT Exit", "PUT",
+                              stop  = watch_h,
+                              limit = close - risk * rr_ratio)
+            if use_2 and setup_type == 2
+                risk = math.max(watch_h - close, 0.01)
+                strategy.entry("2D PUT", strategy.short)
+                strategy.exit("2D Exit", "2D PUT",
+                              stop  = watch_h,
+                              limit = close - risk * rr_ratio)
+            watching   := false
+            w_call     := false
+            w_put      := false
+            watch_h    := na
+            watch_l    := na
+            cur_box    := na
+            cur_lbl    := na
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Plots
+// ═══════════════════════════════════════════════════════════════════════════════
+plot(use_vwap ? vwap_val : na, "VWAP", color=color.new(color.purple, 40), linewidth=1)

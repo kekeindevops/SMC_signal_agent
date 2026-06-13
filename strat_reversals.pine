@@ -1,0 +1,183 @@
+//@version=6
+indicator("The Strat — Reversals & Volatility", overlay=true, max_labels_count=500)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Groups
+// ═══════════════════════════════════════════════════════════════════════════════
+string G_SIG = "Signals"
+string G_DIS = "Display"
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Inputs
+// ═══════════════════════════════════════════════════════════════════════════════
+show_3      = input.bool(true,    "3-bar signals  (outside bar)",          group=G_SIG)
+show_f2     = input.bool(true,    "Failed 2 signals  (trapped traders)",   group=G_SIG)
+show_labels = input.bool(true,    "Label every candle  (1 / 2U / 2D / 3)", group=G_DIS)
+show_color  = input.bool(true,    "Color-code candles by type",            group=G_DIS)
+lbl_size_in = input.string("tiny","Label size", options=["tiny","small","normal"], group=G_DIS)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Candle Classification  — every candle is exactly one of: 1 / 2U / 2D / 3
+// ═══════════════════════════════════════════════════════════════════════════════
+prev_h = high[1]
+prev_l = low[1]
+prev_c = close[1]
+
+//  1  — Inside bar  (both high and low inside previous range)
+is_1  = high <= prev_h and low >= prev_l
+
+//  2U — Only took out previous HIGH
+is_2u = high >  prev_h and low >= prev_l
+
+//  2D — Only took out previous LOW
+is_2d = low  <  prev_l and high <= prev_h
+
+//  3  — Outside bar  (took out BOTH previous high and low)
+is_3  = high >  prev_h and low  <  prev_l
+
+bull_close = close >= open   // candle closed bullish
+bear_close = close <  open   // candle closed bearish
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Failed 2 Detection  ("trapped traders" reversal)
+// ═══════════════════════════════════════════════════════════════════════════════
+// Failed 2U: price took out the previous HIGH (triggered 2U),
+//            but closed BEARISH — bulls trapped above, now weak → PUT
+// Failed 2D: price took out the previous LOW  (triggered 2D),
+//            but closed BULLISH — bears trapped below, now weak → CALL
+failed_2u = is_2u and bear_close
+failed_2d = is_2d and bull_close
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  3-Bar Signals  (outside bar direction = bias)
+// ═══════════════════════════════════════════════════════════════════════════════
+// Bullish 3: outside bar that closes UP   → buyers won the battle → CALL
+// Bearish 3: outside bar that closes DOWN → sellers won the battle → PUT
+three_bull = is_3 and bull_close
+three_bear = is_3 and bear_close
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Final Signals
+// ═══════════════════════════════════════════════════════════════════════════════
+call_signal = (show_f2 and failed_2d) or (show_3 and three_bull)
+put_signal  = (show_f2 and failed_2u) or (show_3 and three_bear)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Candle Color-Coding
+//    Lime / Red  = signal bars  (highest priority)
+//    Purple      = 3-bar  (volatility)
+//    Teal        = 2U
+//    Orange      = 2D
+//    Silver      = 1  (inside / compression)
+// ═══════════════════════════════════════════════════════════════════════════════
+bar_color =
+     not show_color  ? na                          :
+     call_signal     ? color.new(color.lime,   10) :
+     put_signal      ? color.new(color.red,    10) :
+     is_3            ? color.new(color.purple, 35) :
+     is_2u           ? color.new(color.teal,   40) :
+     is_2d           ? color.new(color.orange, 40) :
+     is_1            ? color.new(color.silver, 55) : na
+barcolor(bar_color)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Candle Type Labels  (placed above each closed candle)
+// ═══════════════════════════════════════════════════════════════════════════════
+atr14  = ta.atr(14)
+lbl_sz = lbl_size_in == "tiny" ? size.tiny : lbl_size_in == "normal" ? size.normal : size.small
+
+if show_labels and barstate.isconfirmed
+    lbl_txt = is_3  and bull_close ? "3" :
+              is_3  and bear_close ? "3" :
+              is_2u                ? "2U" :
+              is_2d                ? "2D" :
+              is_1                 ? "1"  : ""
+
+    lbl_col = is_3  ? (bull_close ? color.new(color.green,  10) : color.new(color.red, 10)) :
+              is_2u ? color.new(color.teal,   0) :
+              is_2d ? color.new(color.orange, 0) :
+              is_1  ? color.new(color.gray,   0) : na
+
+    if lbl_txt != "" and not na(lbl_col)
+        label.new(bar_index, high + atr14 * 0.2, lbl_txt,
+                  style     = label.style_label_down,
+                  color     = lbl_col,
+                  textcolor = color.white,
+                  size      = lbl_sz)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Signal Shapes
+// ═══════════════════════════════════════════════════════════════════════════════
+plotshape(call_signal, "CALL", shape.labelup,   location.belowbar,
+          color.lime, text="CALL", textcolor=color.black, size=size.small)
+plotshape(put_signal,  "PUT",  shape.labeldown, location.abovebar,
+          color.red,  text="PUT",  textcolor=color.white, size=size.small)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Dashboard  (top-left so it doesn't overlap the 0DTE Scalper dashboard)
+// ═══════════════════════════════════════════════════════════════════════════════
+candle_str =
+     is_3  ? (bull_close ? "3  — Bull Outside" : "3  — Bear Outside") :
+     is_2u ? (failed_2u  ? "2U — FAILED"       : "2U") :
+     is_2d ? (failed_2d  ? "2D — FAILED"       : "2D") :
+     is_1  ? "1  — Inside Bar"                           : "—"
+
+sig_str =
+     call_signal ? (failed_2d ? "CALL  (Failed 2D)" : "CALL  (Bull 3)") :
+     put_signal  ? (failed_2u ? "PUT   (Failed 2U)" : "PUT   (Bear 3)") :
+     "WAIT"
+
+type_c =
+     is_3  ? (bull_close ? color.lime   : color.red)    :
+     is_2u ? (failed_2u  ? color.red    : color.teal)   :
+     is_2d ? (failed_2d  ? color.lime   : color.orange) :
+     is_1  ? color.gray  : color.gray
+
+sig_c  = call_signal ? color.lime : put_signal ? color.red : color.gray
+
+prev_str =
+     is_3[1]  ? (bull_close[1] ? "3 Bull" : "3 Bear") :
+     is_2u[1] ? "2U" :
+     is_2d[1] ? "2D" :
+     is_1[1]  ? "1"  : "—"
+
+// 2-bar combo detection
+combo_str =
+     is_1[1]               and (is_2u or is_2d) ? "1-2  (Breakout setup)" :
+     is_1[1]               and is_3             ? "1-3  (Explosive)" :
+     is_3[1]               and is_1             ? "3-1  (Coiling after vol)" :
+     is_3[1]               and (is_2u or is_2d) ? "3-2  (Trend resumes)" :
+     (is_2u[1] or is_2d[1]) and (is_2u or is_2d) ? "2-2  (Momentum)" : "—"
+
+combo_c = combo_str != "—" ? color.yellow : color.gray
+
+var table dash = table.new(position.top_left, 2, 5,
+                            bgcolor=color.new(color.black, 15),
+                            border_color=color.new(color.gray, 50), border_width=1,
+                            frame_color=color.gray, frame_width=1)
+
+if barstate.islast
+    table.cell(dash, 0, 0, "THE STRAT",
+               text_color=color.white, text_size=size.small, bgcolor=color.new(color.navy, 0))
+    table.cell(dash, 1, 0, "LIVE",
+               text_color=color.white, text_size=size.small, bgcolor=color.new(color.navy, 0))
+
+    table.cell(dash, 0, 1, "PREV BAR",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 1, prev_str,
+               text_color=color.gray, text_size=size.small)
+
+    table.cell(dash, 0, 2, "CURR BAR",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 2, candle_str,
+               text_color=type_c, text_size=size.small)
+
+    table.cell(dash, 0, 3, "SIGNAL",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 3, sig_str,
+               text_color=sig_c, text_size=size.small)
+
+    table.cell(dash, 0, 4, "COMBO",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 4, combo_str,
+               text_color=combo_c, text_size=size.small)

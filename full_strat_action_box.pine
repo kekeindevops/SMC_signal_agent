@@ -1,0 +1,193 @@
+//@version=6
+indicator("Full Strat Action Box  —  3 · 2 · Failed 2", overlay=true,
+          max_boxes_count=500, max_labels_count=500)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Groups
+// ═══════════════════════════════════════════════════════════════════════════════
+string G_VIS = "Display"
+string G_SIG = "Signals"
+string G_FIL = "Filters"
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Inputs
+// ═══════════════════════════════════════════════════════════════════════════════
+show_lbl  = input.bool (true,  "Show bar-type labels  (3 / 2U / 2D)",            group=G_VIS)
+show_3    = input.bool (true,  "3-Bar breakout  CALL / PUT  (lime / red)",        group=G_SIG)
+show_2    = input.bool (true,  "2-Bar breakout  CALL / PUT  (teal / orange)",     group=G_SIG)
+show_f2   = input.bool (true,  "Failed 2  CALL / PUT  (teal / orange)",           group=G_SIG)
+use_vwap  = input.bool (false, "VWAP filter  (CALL above  /  PUT below)",         group=G_FIL)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Indicators
+// ═══════════════════════════════════════════════════════════════════════════════
+vwap_val   = ta.vwap(close)
+above_vwap = close > vwap_val
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Candle Classification
+// ═══════════════════════════════════════════════════════════════════════════════
+is_3  = high > high[1] and low  < low[1]    // outside bar
+is_2u = high > high[1] and low >= low[1]    // only took out previous HIGH
+is_2d = low  < low[1]  and high <= high[1]  // only took out previous LOW
+
+bull_close = close >= open
+bear_close = close <  open
+
+// 3-bar direction
+bull_3 = is_3 and bull_close
+bear_3 = is_3 and bear_close
+
+// 2-bar continuation (close must confirm direction)
+bull_2u = is_2u and bull_close   // 2U closed UP   → CALL setup
+bear_2d = is_2d and bear_close   // 2D closed DOWN → PUT setup
+
+// Failed 2 (reversal — close opposes the breakout direction)
+failed_2u = is_2u and bear_close  // broke prev HIGH but closed DOWN → trapped bulls → PUT
+failed_2d = is_2d and bull_close  // broke prev LOW  but closed UP   → trapped bears → CALL
+
+f2u_ok = failed_2u and (not use_vwap or not above_vwap)
+f2d_ok = failed_2d and (not use_vwap or above_vwap)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  State
+// ═══════════════════════════════════════════════════════════════════════════════
+var float watch_h    = na
+var float watch_l    = na
+var bool  watching   = false
+var bool  w_call     = false
+var bool  w_put      = false
+var int   setup_type = 0     // 3 = three-bar  |  2 = two-bar
+var box   cur_box    = na
+var label cur_lbl    = na
+
+// Signal bar trackers (separate per setup type for correct plotshape coloring)
+var int call_bar_3 = -1   // 3-bar CALL breakout bar
+var int put_bar_3  = -1   // 3-bar PUT  breakout bar
+var int call_bar_2 = -1   // 2U   CALL breakout bar
+var int put_bar_2  = -1   // 2D   PUT  breakout bar
+var int f2u_bar    = -1   // Failed 2U  PUT  bar
+var int f2d_bar    = -1   // Failed 2D  CALL bar
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Helper — draw a new box + label and reset state
+// ═══════════════════════════════════════════════════════════════════════════════
+draw_box(b_col, b_brd, lbl_txt, lbl_col) =>
+    if not na(cur_box)
+        box.delete(cur_box)
+    if not na(cur_lbl)
+        label.delete(cur_lbl)
+    new_box = box.new(bar_index, high, bar_index, low,
+                      border_color=b_brd, bgcolor=b_col, border_width=1)
+    new_lbl = label.new(bar_index, high, lbl_txt,
+                        style=label.style_label_down,
+                        color=lbl_col, textcolor=color.white, size=size.small)
+    [new_box, new_lbl]
+
+reset_watch() =>
+    watching  := false
+    w_call    := false
+    w_put     := false
+    watch_h   := na
+    watch_l   := na
+    cur_box   := na
+    cur_lbl   := na
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Main Logic
+// ═══════════════════════════════════════════════════════════════════════════════
+if barstate.isconfirmed
+
+    // ── Failed 2 — fire immediately on bar close ──
+    if f2u_ok
+        f2u_bar := bar_index
+    if f2d_ok
+        f2d_bar := bar_index
+
+    // ── 3-Bar Action Box ──
+    if is_3
+        can_call = bull_3 and (not use_vwap or above_vwap)
+        can_put  = bear_3 and (not use_vwap or not above_vwap)
+
+        if can_call or can_put
+            b_col    = bull_3 ? color.new(color.green, 80) : color.new(color.red, 80)
+            b_brd    = bull_3 ? color.new(color.green, 20) : color.new(color.red, 20)
+            lbl_col  = bull_3 ? color.new(color.green, 20) : color.new(color.red, 20)
+            [nb, nl] = draw_box(b_col, b_brd, show_lbl ? "3" : "", lbl_col)
+            cur_box    := nb
+            cur_lbl    := nl
+            watch_h    := high
+            watch_l    := low
+            watching   := true
+            w_call     := can_call
+            w_put      := can_put
+            setup_type := 3
+
+    // ── 2U / 2D Action Box ──
+    else if is_2u or is_2d
+        can_call = bull_2u and (not use_vwap or above_vwap)
+        can_put  = bear_2d and (not use_vwap or not above_vwap)
+
+        if can_call or can_put
+            b_col    = can_call ? color.new(color.teal,   80) : color.new(color.orange, 80)
+            b_brd    = can_call ? color.new(color.teal,   20) : color.new(color.orange, 20)
+            lbl_col  = can_call ? color.new(color.teal,    0) : color.new(color.orange,  0)
+            lbl_txt  = show_lbl ? (can_call ? "2U" : "2D") : ""
+            [nb, nl] = draw_box(b_col, b_brd, lbl_txt, lbl_col)
+            cur_box    := nb
+            cur_lbl    := nl
+            watch_h    := high
+            watch_l    := low
+            watching   := true
+            w_call     := can_call
+            w_put      := can_put
+            setup_type := 2
+
+    // ── Watching for breakout ──
+    else if watching
+        if not na(cur_box)
+            box.set_right(cur_box, bar_index)
+
+        if w_call and high > watch_h
+            if setup_type == 3
+                call_bar_3 := bar_index
+            else
+                call_bar_2 := bar_index
+            reset_watch()
+
+        else if w_put and low < watch_l
+            if setup_type == 3
+                put_bar_3 := bar_index
+            else
+                put_bar_2 := bar_index
+            reset_watch()
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Signal Shapes
+// ═══════════════════════════════════════════════════════════════════════════════
+// ── 3-Bar breakout  (lime / red) ──
+plotshape(show_3 and bar_index == call_bar_3, "CALL (3-Bar)",
+          shape.labelup,   location.belowbar,
+          color.lime,                 text="CALL", textcolor=color.black, size=size.small)
+plotshape(show_3 and bar_index == put_bar_3,  "PUT (3-Bar)",
+          shape.labeldown, location.abovebar,
+          color.red,                  text="PUT",  textcolor=color.white, size=size.small)
+
+// ── 2U/2D breakout  (teal / orange) ──
+plotshape(show_2 and bar_index == call_bar_2, "CALL (2U)",
+          shape.labelup,   location.belowbar,
+          color.new(color.teal,   0), text="CALL", textcolor=color.white, size=size.small)
+plotshape(show_2 and bar_index == put_bar_2,  "PUT (2D)",
+          shape.labeldown, location.abovebar,
+          color.new(color.orange, 0), text="PUT",  textcolor=color.white, size=size.small)
+
+// ── Failed 2  (teal / orange) ──
+plotshape(show_f2 and bar_index == f2d_bar, "CALL (F2D)",
+          shape.labelup,   location.belowbar,
+          color.new(color.teal,   0), text="CALL", textcolor=color.white, size=size.small)
+plotshape(show_f2 and bar_index == f2u_bar, "PUT (F2U)",
+          shape.labeldown, location.abovebar,
+          color.new(color.orange, 0), text="PUT",  textcolor=color.white, size=size.small)
+
+// ── VWAP (optional) ──
+plot(use_vwap ? vwap_val : na, "VWAP", color=color.new(color.purple, 40), linewidth=1)

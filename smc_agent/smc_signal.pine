@@ -1,0 +1,157 @@
+//@version=6
+indicator("SMC Signal Agent", overlay=true, max_bars_back=500)
+
+// ── Inputs ─────────────────────────────────────────────────────────────────────
+ema_len   = input.int(20,  "EMA Length",          minval=5)
+rsi_len   = input.int(14,  "RSI Length",          minval=5)
+cooldown  = input.int(3,   "Min bars between signals", minval=1)
+show_vwap = input.bool(true, "Show VWAP")
+show_ema  = input.bool(true, "Show EMA")
+show_dash = input.bool(true, "Show Dashboard")
+
+// ── VWAP & EMA ─────────────────────────────────────────────────────────────────
+vwap_val = ta.vwap(hlc3)
+ema_val  = ta.ema(close, ema_len)
+rsi_val  = ta.rsi(close, rsi_len)
+
+plot(show_vwap ? vwap_val : na, "VWAP",      color=color.yellow,              linewidth=1)
+plot(show_ema  ? ema_val  : na, "EMA Trend", color=color.new(color.white,50), linewidth=1)
+
+// ── MTF EMA ────────────────────────────────────────────────────────────────────
+[c4h, e4h] = request.security(syminfo.tickerid, "240", [close, ta.ema(close, ema_len)], lookahead=barmerge.lookahead_off)
+[c1d, e1d] = request.security(syminfo.tickerid, "D",   [close, ta.ema(close, ema_len)], lookahead=barmerge.lookahead_off)
+[c1h, e1h] = request.security(syminfo.tickerid, "60",  [close, ta.ema(close, ema_len)], lookahead=barmerge.lookahead_off)
+[c15, e15] = request.security(syminfo.tickerid, "15",  [close, ta.ema(close, ema_len)], lookahead=barmerge.lookahead_off)
+[c5,  e5]  = request.security(syminfo.tickerid, "5",   [close, ta.ema(close, ema_len)], lookahead=barmerge.lookahead_off)
+
+bull_5m  = c5  > e5
+bull_15m = c15 > e15
+bull_1h  = c1h > e1h
+bull_4h  = c4h > e4h
+bull_1d  = c1d > e1d
+
+bull_count = (bull_5m?1:0) + (bull_15m?1:0) + (bull_1h?1:0) + (bull_4h?1:0) + (bull_1d?1:0)
+bear_count = 5 - bull_count
+mtf_agree  = math.max(bull_count, bear_count)
+
+// ── TREND: 1D + 4H must agree ──────────────────────────────────────────────────
+trend_bull = bull_1d and bull_4h
+trend_bear = not bull_1d and not bull_4h
+
+// ── MID CONFIRM: 1H must agree ────────────────────────────────────────────────
+confirm_bull = trend_bull and bull_1h
+confirm_bear = trend_bear and not bull_1h
+
+// ── ENTRY TRIGGERS (current chart price action) ────────────────────────────────
+// Bull: price crosses back ABOVE EMA (pullback entry) OR RSI crosses above 50
+ema_cross_up   = ta.crossover(close,   ema_val)    // price just crossed above EMA
+ema_cross_down = ta.crossunder(close,  ema_val)    // price just crossed below EMA
+rsi_cross_up   = ta.crossover(rsi_val, 50)         // RSI momentum returning
+rsi_cross_down = ta.crossunder(rsi_val, 50)
+
+// VWAP: price side
+above_vwap = close > vwap_val
+below_vwap = close < vwap_val
+
+// Volume
+vol_sma  = ta.sma(volume, 20)
+high_vol = volume > vol_sma
+
+// ── COOLDOWN: prevent back-to-back signals ────────────────────────────────────
+var int last_call_bar = 0
+var int last_put_bar  = 0
+call_ready = (bar_index - last_call_bar) >= cooldown
+put_ready  = (bar_index - last_put_bar)  >= cooldown
+
+// ── FINAL SIGNALS ─────────────────────────────────────────────────────────────
+// Entry fires when: trend confirmed AND (price crosses EMA OR RSI momentum) AND VWAP side
+raw_call = confirm_bull and (ema_cross_up   or rsi_cross_up)   and above_vwap
+raw_put  = confirm_bear and (ema_cross_down or rsi_cross_down) and below_vwap
+
+call_signal = raw_call and call_ready
+put_signal  = raw_put  and put_ready
+
+if call_signal
+    last_call_bar := bar_index
+if put_signal
+    last_put_bar  := bar_index
+
+// ── Metrics ───────────────────────────────────────────────────────────────────
+strength   = math.round(mtf_agree / 5.0 * 100)
+confidence = math.min(100, strength + (high_vol ? 10 : 0))
+
+var string bias = "none"
+if call_signal
+    bias := "bull"
+if put_signal
+    bias := "bear"
+
+// ── Signal labels ─────────────────────────────────────────────────────────────
+atr = ta.atr(14)
+
+if call_signal
+    label.new(bar_index, low - atr * 0.5,
+              "🔥 BUY", style=label.style_label_up,
+              color=color.lime, textcolor=color.black, size=size.normal)
+    label.new(bar_index, low - atr * 1.8,
+              "STR:" + str.tostring(strength) + " RSI:" + str.tostring(math.round(rsi_val)) + " MTF:" + str.tostring(mtf_agree) + "/5",
+              style=label.style_label_up, color=color.new(color.lime,50), textcolor=color.black, size=size.tiny)
+
+if put_signal
+    label.new(bar_index, high + atr * 0.5,
+              "🔥 SELL", style=label.style_label_down,
+              color=color.red, textcolor=color.white, size=size.normal)
+    label.new(bar_index, high + atr * 1.8,
+              "STR:" + str.tostring(strength) + " RSI:" + str.tostring(math.round(rsi_val)) + " MTF:" + str.tostring(mtf_agree) + "/5",
+              style=label.style_label_down, color=color.new(color.red,50), textcolor=color.white, size=size.tiny)
+
+// ── Dashboard ─────────────────────────────────────────────────────────────────
+var table dash = na
+if show_dash and barstate.islast
+    dash := table.new(position.top_right, 2, 11,
+                      border_width=1, border_color=color.new(color.gray,60),
+                      frame_width=1,  frame_color=color.new(color.gray,40))
+
+    _bc = bias == "bull" ? color.lime : bias == "bear" ? color.red : color.gray
+    _bt = bias == "bull" ? "▲ BULL"  : bias == "bear" ? "▼ BEAR"  : "NEUTRAL"
+
+    table.cell(dash, 0, 0, "⚡ SMART MONEY", text_color=color.white,  text_size=size.small, bgcolor=color.new(color.navy,10))
+    table.cell(dash, 1, 0, _bt,              text_color=_bc,          text_size=size.small, bgcolor=color.new(color.navy,10))
+
+    table.cell(dash, 0, 1, "Strength",   text_color=color.gray,  text_size=size.small, bgcolor=color.new(color.black,20))
+    table.cell(dash, 1, 1, str.tostring(strength) + "%",
+               text_color=strength >= 80 ? color.lime : color.yellow, text_size=size.small, bgcolor=color.new(color.black,20))
+
+    table.cell(dash, 0, 2, "Confidence", text_color=color.gray,  text_size=size.small, bgcolor=color.new(color.black,20))
+    table.cell(dash, 1, 2, str.tostring(confidence) + "%",
+               text_color=confidence >= 80 ? color.lime : color.yellow, text_size=size.small, bgcolor=color.new(color.black,20))
+
+    table.cell(dash, 0, 3, "RSI",        text_color=color.gray,  text_size=size.small, bgcolor=color.new(color.black,20))
+    table.cell(dash, 1, 3, str.tostring(math.round(rsi_val)),
+               text_color=rsi_val > 50 ? color.lime : color.red, text_size=size.small, bgcolor=color.new(color.black,20))
+
+    table.cell(dash, 0, 4, "Volume",     text_color=color.gray,  text_size=size.small, bgcolor=color.new(color.black,20))
+    table.cell(dash, 1, 4, high_vol ? "High ▲" : "Normal",
+               text_color=high_vol ? color.lime : color.gray,    text_size=size.small, bgcolor=color.new(color.black,20))
+
+    table.cell(dash, 0, 5, "TF",   text_color=color.gray, text_size=size.tiny, bgcolor=color.new(color.black,30))
+    table.cell(dash, 1, 5, "Bias", text_color=color.gray, text_size=size.tiny, bgcolor=color.new(color.black,30))
+
+    _names = array.from("5M", "15M", "1H", "4H", "1D")
+    _bulls  = array.from(bull_5m, bull_15m, bull_1h, bull_4h, bull_1d)
+    for i = 0 to 4
+        _b = array.get(_bulls, i)
+        table.cell(dash, 0, 6+i, array.get(_names, i), text_color=color.gray, text_size=size.small, bgcolor=color.new(color.black,20))
+        table.cell(dash, 1, 6+i, _b ? "▲ Bull" : "▼ Bear",
+                   text_color=_b ? color.lime : color.red, text_size=size.small, bgcolor=color.new(color.black,20))
+
+// ── Alert plots ───────────────────────────────────────────────────────────────
+plot(call_signal ? 1 : 0, "CALL",        display=display.none)
+plot(put_signal  ? 1 : 0, "PUT",         display=display.none)
+plot(vwap_val,             "VWAP Val",   display=display.none)
+plot(rsi_val,              "RSI",        display=display.none)
+plot(strength,             "Strength",   display=display.none)
+plot(mtf_agree,            "MTF Agree",  display=display.none)
+
+alertcondition(call_signal, "SMC 🔥 CALL", "SMC CALL signal")
+alertcondition(put_signal,  "SMC 🔥 PUT",  "SMC PUT signal")

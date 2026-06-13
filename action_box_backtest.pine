@@ -1,0 +1,122 @@
+//@version=6
+strategy("3-Bar Action Box — Backtest", overlay=true,
+         default_qty_type   = strategy.percent_of_equity,
+         default_qty_value  = 10,
+         max_boxes_count    = 500,
+         max_labels_count   = 500,
+         commission_type    = strategy.commission.percent,
+         commission_value   = 0.02,
+         slippage           = 1)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Groups
+// ═══════════════════════════════════════════════════════════════════════════════
+string G_FIL = "Filters"
+string G_STR = "Strategy"
+string G_VIS = "Display"
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Inputs
+// ═══════════════════════════════════════════════════════════════════════════════
+use_close_dir = input.bool  (true,  "Only trade in 3-bar close direction",   group=G_FIL)
+use_vwap      = input.bool  (false, "VWAP confirmation",                      group=G_FIL)
+rr_ratio      = input.float (2.0,   "Risk : Reward",  minval=0.5, maxval=10.0, step=0.5, group=G_STR)
+show_lbl      = input.bool  (true,  "Show '3' labels",                        group=G_VIS)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Indicators
+// ═══════════════════════════════════════════════════════════════════════════════
+vwap_val   = ta.vwap(close)
+above_vwap = close > vwap_val
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  3-Bar Detection
+// ═══════════════════════════════════════════════════════════════════════════════
+is_3   = high > high[1] and low < low[1]
+bull_3 = is_3 and close >= open
+bear_3 = is_3 and close <  open
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  State
+// ═══════════════════════════════════════════════════════════════════════════════
+var float watch_h  = na
+var float watch_l  = na
+var bool  watching = false
+var bool  w_call   = false
+var bool  w_put    = false
+var box   cur_box  = na
+var label cur_lbl  = na
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Main Logic
+// ═══════════════════════════════════════════════════════════════════════════════
+if barstate.isconfirmed
+    if is_3
+        can_call = (not use_close_dir or bull_3) and (not use_vwap or above_vwap)
+        can_put  = (not use_close_dir or bear_3) and (not use_vwap or not above_vwap)
+
+        if can_call or can_put
+            watch_h  := high
+            watch_l  := low
+            watching := true
+            w_call   := can_call
+            w_put    := can_put
+
+            if not na(cur_box)
+                box.delete(cur_box)
+            if not na(cur_lbl)
+                label.delete(cur_lbl)
+
+            b_col = bull_3 ? color.new(color.green, 80) : color.new(color.red, 80)
+            b_brd = bull_3 ? color.new(color.green, 20) : color.new(color.red, 20)
+            cur_box := box.new(bar_index, high, bar_index, low,
+                               border_color = b_brd,
+                               bgcolor      = b_col,
+                               border_width = 1)
+
+            if show_lbl
+                lbl_col = bull_3 ? color.new(color.green, 20) : color.new(color.red, 20)
+                cur_lbl := label.new(bar_index, high, "3",
+                                     style     = label.style_label_down,
+                                     color     = lbl_col,
+                                     textcolor = color.white,
+                                     size      = size.small)
+
+    else if watching
+        if not na(cur_box)
+            box.set_right(cur_box, bar_index)
+
+        // ── CALL entry — break above the 3-bar high ──
+        if w_call and high > watch_h
+            risk = math.max(close - watch_l, 0.01)
+            strategy.entry("CALL", strategy.long)
+            strategy.exit("CALL Exit", "CALL",
+                           stop  = watch_l,
+                           limit = close + risk * rr_ratio)
+            watching := false
+            w_call   := false
+            w_put    := false
+            watch_h  := na
+            watch_l  := na
+            cur_box  := na
+            cur_lbl  := na
+
+        // ── PUT entry — break below the 3-bar low ──
+        else if w_put and low < watch_l
+            risk = math.max(watch_h - close, 0.01)
+            strategy.entry("PUT", strategy.short)
+            strategy.exit("PUT Exit", "PUT",
+                           stop  = watch_h,
+                           limit = close - risk * rr_ratio)
+            watching := false
+            w_call   := false
+            w_put    := false
+            watch_h  := na
+            watch_l  := na
+            cur_box  := na
+            cur_lbl  := na
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Plots
+// ═══════════════════════════════════════════════════════════════════════════════
+plot(use_vwap ? vwap_val : na, "VWAP", color=color.new(color.purple, 40), linewidth=1)

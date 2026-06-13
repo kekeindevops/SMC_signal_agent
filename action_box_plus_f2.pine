@@ -1,0 +1,148 @@
+//@version=6
+indicator("3-Bar Action Box + Failed 2  —  The Strat", overlay=true,
+          max_boxes_count=500, max_labels_count=500)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Groups
+// ═══════════════════════════════════════════════════════════════════════════════
+string G_VIS = "Display"
+string G_SIG = "Signals"
+string G_FIL = "Filters"
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Inputs
+// ═══════════════════════════════════════════════════════════════════════════════
+show_lbl      = input.bool (true,  "Show '3' label on the candle",                         group=G_VIS)
+show_sigs     = input.bool (true,  "Show CALL / PUT on 3-bar breakout",                    group=G_SIG)
+show_f2       = input.bool (true,  "Show Failed 2 signals  (F2U → PUT  /  F2D → CALL)",   group=G_SIG)
+use_close_dir = input.bool (true,  "Only trade 3-bar in close direction  (removes fakes)", group=G_FIL)
+use_vwap      = input.bool (false, "VWAP filter  (CALL above  /  PUT below)",              group=G_FIL)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Indicators
+// ═══════════════════════════════════════════════════════════════════════════════
+vwap_val   = ta.vwap(close)
+above_vwap = close > vwap_val
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Candle Classification
+// ═══════════════════════════════════════════════════════════════════════════════
+is_3   = high > high[1] and low  < low[1]    // outside bar  (3)
+is_2u  = high > high[1] and low >= low[1]    // only took out previous HIGH  (2U)
+is_2d  = low  < low[1]  and high <= high[1]  // only took out previous LOW   (2D)
+
+bull_close = close >= open
+bear_close = close <  open
+
+bull_3 = is_3 and bull_close
+bear_3 = is_3 and bear_close
+
+// ── Failed 2 logic ──────────────────────────────────────────────────────────
+// Failed 2Up  : took out prev HIGH but closed BEARISH → bulls trapped → PUT
+// Failed 2Down: took out prev LOW  but closed BULLISH → bears trapped → CALL
+failed_2u = is_2u and bear_close
+failed_2d = is_2d and bull_close
+
+// Apply VWAP filter to Failed 2 when enabled
+f2u_ok = failed_2u and (not use_vwap or not above_vwap)
+f2d_ok = failed_2d and (not use_vwap or above_vwap)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  State
+// ═══════════════════════════════════════════════════════════════════════════════
+var float watch_h  = na
+var float watch_l  = na
+var bool  watching = false
+var bool  w_call   = false
+var bool  w_put    = false
+var box   cur_box  = na
+var label cur_lbl  = na
+var int   call_bar = -1   // bar where 3-bar CALL breakout fired
+var int   put_bar  = -1   // bar where 3-bar PUT  breakout fired
+var int   f2u_bar  = -1   // bar where Failed 2Up  PUT fired
+var int   f2d_bar  = -1   // bar where Failed 2Down CALL fired
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Main Logic
+// ═══════════════════════════════════════════════════════════════════════════════
+if barstate.isconfirmed
+
+    // ── Failed 2 — signal fires on the close of the reversal bar ──
+    if f2u_ok
+        f2u_bar := bar_index
+    if f2d_ok
+        f2d_bar := bar_index
+
+    // ── 3-Bar Action Box ──
+    if is_3
+        can_call = (not use_close_dir or bull_3) and (not use_vwap or above_vwap)
+        can_put  = (not use_close_dir or bear_3) and (not use_vwap or not above_vwap)
+
+        if can_call or can_put
+            watch_h  := high
+            watch_l  := low
+            watching := true
+            w_call   := can_call
+            w_put    := can_put
+
+            if not na(cur_box)
+                box.delete(cur_box)
+            if not na(cur_lbl)
+                label.delete(cur_lbl)
+
+            b_col = bull_3 ? color.new(color.green, 80) : color.new(color.red, 80)
+            b_brd = bull_3 ? color.new(color.green, 20) : color.new(color.red, 20)
+            cur_box := box.new(bar_index, high, bar_index, low,
+                               border_color = b_brd,
+                               bgcolor      = b_col,
+                               border_width = 1)
+
+            if show_lbl
+                lbl_col = bull_3 ? color.new(color.green, 20) : color.new(color.red, 20)
+                cur_lbl := label.new(bar_index, high, "3",
+                                     style     = label.style_label_down,
+                                     color     = lbl_col,
+                                     textcolor = color.white,
+                                     size      = size.small)
+
+    else if watching
+        if not na(cur_box)
+            box.set_right(cur_box, bar_index)
+
+        // ── CALL entry: break above 3-bar high ──
+        if w_call and high > watch_h
+            call_bar := bar_index
+            watching := false
+            w_call   := false  ;  w_put   := false
+            watch_h  := na     ;  watch_l := na
+            cur_box  := na     ;  cur_lbl := na
+
+        // ── PUT entry: break below 3-bar low ──
+        else if w_put and low < watch_l
+            put_bar  := bar_index
+            watching := false
+            w_call   := false  ;  w_put   := false
+            watch_h  := na     ;  watch_l := na
+            cur_box  := na     ;  cur_lbl := na
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Signal Shapes
+// ═══════════════════════════════════════════════════════════════════════════════
+// ── 3-Bar breakout  (lime green / red) ──
+plotshape(show_sigs and bar_index == call_bar, "CALL (3-Bar)",
+          shape.labelup,   location.belowbar,
+          color.lime,                text="CALL", textcolor=color.black, size=size.small)
+plotshape(show_sigs and bar_index == put_bar,  "PUT (3-Bar)",
+          shape.labeldown, location.abovebar,
+          color.red,                 text="PUT",  textcolor=color.white, size=size.small)
+
+// ── Failed 2  (teal = F2D CALL / orange = F2U PUT — color separates from 3-bar) ──
+plotshape(show_f2 and bar_index == f2d_bar, "CALL (F2D)",
+          shape.labelup,   location.belowbar,
+          color.new(color.teal,   0), text="CALL", textcolor=color.white, size=size.small)
+plotshape(show_f2 and bar_index == f2u_bar, "PUT (F2U)",
+          shape.labeldown, location.abovebar,
+          color.new(color.orange, 0), text="PUT",  textcolor=color.white, size=size.small)
+
+// ── VWAP (optional) ──
+plot(use_vwap ? vwap_val : na, "VWAP", color=color.new(color.purple, 40), linewidth=1)

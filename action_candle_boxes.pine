@@ -1,0 +1,123 @@
+//@version=6
+indicator("3-Bar Action Box  —  The Strat", overlay=true,
+          max_boxes_count=500, max_labels_count=500)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Groups
+// ═══════════════════════════════════════════════════════════════════════════════
+string G_VIS = "Display"
+string G_SIG = "Signals"
+string G_FIL = "Filters"
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Inputs
+// ═══════════════════════════════════════════════════════════════════════════════
+box_clr       = input.color(color.new(color.purple, 75), "Box fill",                     group=G_VIS)
+brd_clr       = input.color(color.purple,               "Box border",                    group=G_VIS)
+show_lbl      = input.bool (true,  "Show '3' label on the candle",                       group=G_VIS)
+show_sigs     = input.bool (true,  "Show CALL / PUT on breakout",                         group=G_SIG)
+use_close_dir = input.bool (true,  "Only trade in 3-bar close direction  (removes fakes)", group=G_FIL)
+use_vwap      = input.bool (false, "VWAP confirmation  (CALL above / PUT below)",          group=G_FIL)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Indicators
+// ═══════════════════════════════════════════════════════════════════════════════
+vwap_val   = ta.vwap(close)
+above_vwap = close > vwap_val
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  3-Bar Detection
+// ═══════════════════════════════════════════════════════════════════════════════
+is_3   = high > high[1] and low < low[1]
+bull_3 = is_3 and close >= open   // outside bar, bulls won  → favour CALL
+bear_3 = is_3 and close <  open   // outside bar, bears won  → favour PUT
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  State
+// ═══════════════════════════════════════════════════════════════════════════════
+var float watch_h  = na
+var float watch_l  = na
+var bool  watching = false
+var bool  w_call   = false   // are we watching the call side?
+var bool  w_put    = false   // are we watching the put side?
+var box   cur_box  = na
+var label cur_lbl  = na
+
+var bool  call_sig = false
+var bool  put_sig  = false
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Main Logic
+// ═══════════════════════════════════════════════════════════════════════════════
+if barstate.isconfirmed
+    call_sig := false
+    put_sig  := false
+
+    if is_3
+        // ── Decide which side(s) to watch based on filters ──
+        can_call = (not use_close_dir or bull_3) and (not use_vwap or above_vwap)
+        can_put  = (not use_close_dir or bear_3) and (not use_vwap or not above_vwap)
+
+        if can_call or can_put
+            watch_h  := high
+            watch_l  := low
+            watching := true
+            w_call   := can_call
+            w_put    := can_put
+
+            if not na(cur_box)
+                box.delete(cur_box)
+            if not na(cur_lbl)
+                label.delete(cur_lbl)
+
+            // Box color: green tint for bull 3, red tint for bear 3
+            b_col = bull_3 ? color.new(color.green, 80) : color.new(color.red, 80)
+            b_brd = bull_3 ? color.new(color.green, 20) : color.new(color.red, 20)
+            cur_box := box.new(bar_index, high, bar_index, low,
+                               border_color = b_brd,
+                               bgcolor      = b_col,
+                               border_width = 1)
+
+            if show_lbl
+                lbl_col = bull_3 ? color.new(color.green, 20) : color.new(color.red, 20)
+                cur_lbl := label.new(bar_index, high, "3",
+                                     style     = label.style_label_down,
+                                     color     = lbl_col,
+                                     textcolor = color.white,
+                                     size      = size.small)
+
+    else if watching
+        // ── Extend box while waiting ──
+        if not na(cur_box)
+            box.set_right(cur_box, bar_index)
+
+        // ── Breakout check — only on the approved side ──
+        if w_call and high > watch_h
+            call_sig := show_sigs
+            watching := false
+            w_call   := false
+            w_put    := false
+            watch_h  := na
+            watch_l  := na
+            cur_box  := na
+            cur_lbl  := na
+        else if w_put and low < watch_l
+            put_sig  := show_sigs
+            watching := false
+            w_call   := false
+            w_put    := false
+            watch_h  := na
+            watch_l  := na
+            cur_box  := na
+            cur_lbl  := na
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Signal Shapes
+// ═══════════════════════════════════════════════════════════════════════════════
+plotshape(call_sig, "CALL", shape.labelup,   location.belowbar,
+          color.lime, text="CALL", textcolor=color.black, size=size.small)
+plotshape(put_sig,  "PUT",  shape.labeldown, location.abovebar,
+          color.red,  text="PUT",  textcolor=color.white, size=size.small)
+
+// Optional: show VWAP line when filter is active
+plot(use_vwap ? vwap_val : na, "VWAP", color=color.new(color.purple, 40), linewidth=1)

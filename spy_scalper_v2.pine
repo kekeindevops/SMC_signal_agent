@@ -1,0 +1,214 @@
+//@version=6
+indicator("SPY / SPX 0DTE Scalper", overlay=true)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Groups
+// ═══════════════════════════════════════════════════════════════════════════════
+string G_OR = "Opening Range"
+string G_EM = "EMAs"
+string G_FI = "Filters"
+string G_HF = "High-Probability Filters"
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Inputs
+// ═══════════════════════════════════════════════════════════════════════════════
+or_min    = input.int  (5,    "OR duration (minutes)",          minval=1,   maxval=60,   group=G_OR)
+show_or   = input.bool (true, "Show OR zone",                                             group=G_OR)
+ema_f     = input.int  (9,    "Fast EMA",                       minval=2,   maxval=50,   group=G_EM)
+ema_s     = input.int  (21,   "Slow EMA",                       minval=5,   maxval=200,  group=G_EM)
+rsi_len   = input.int  (14,   "RSI length",                     minval=2,   maxval=50,   group=G_FI)
+use_vol   = input.bool (true, "Volume filter",                                            group=G_FI)
+cut_hm    = input.int  (1500, "No new signals after (HHMM ET)", minval=930, maxval=1600, group=G_FI)
+
+use_vix     = input.bool (true,  "VIX filter (volatility check)",                group=G_HF)
+vix_thresh  = input.float(15.0,  "Min VIX level",    minval=10.0, maxval=50.0, step=0.5,  group=G_HF)
+use_gap     = input.bool (true,  "Gap filter (trending open)",                   group=G_HF)
+gap_pct     = input.float(0.20,  "Min gap % from prev close", minval=0.05, maxval=2.0, step=0.05, group=G_HF)
+use_or_size = input.bool (true,  "OR size filter (big first candle)",            group=G_HF)
+or_size_pct = input.float(0.20,  "Min OR range %",  minval=0.05, maxval=2.0, step=0.05,  group=G_HF)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Session & Time
+// ═══════════════════════════════════════════════════════════════════════════════
+in_sess   = not na(time("D", "0930-1600", "America/New_York"))
+new_sess  = in_sess and not in_sess[1]
+hhmm      = hour(time, "America/New_York") * 100 + minute(time, "America/New_York")
+can_enter = in_sess and hhmm >= 945 and hhmm < cut_hm
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Opening Range Tracking
+// ═══════════════════════════════════════════════════════════════════════════════
+var float sess_t0 = na
+var float or_h    = na
+var float or_l    = na
+var bool  or_done = false
+
+if new_sess
+    sess_t0 := time
+    or_h    := high
+    or_l    := low
+    or_done := false
+
+float or_elapsed = (in_sess and not na(sess_t0)) ? (time - sess_t0) / 60000.0 : na
+bool  in_or      = in_sess and not na(or_elapsed) and or_elapsed < or_min
+
+if in_or and not or_done
+    or_h := math.max(or_h, high)
+    or_l := math.min(or_l, low)
+
+if in_sess and not or_done and not na(or_elapsed) and or_elapsed >= or_min
+    or_done := true
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Core Indicators
+// ═══════════════════════════════════════════════════════════════════════════════
+fast_ema = ta.ema(close, ema_f)
+slow_ema = ta.ema(close, ema_s)
+vwap_val = ta.vwap(close)
+rsi_val  = ta.rsi(close, rsi_len)
+
+has_vol  = not na(volume) and volume > 0
+vol_avg  = ta.sma(volume, 20)
+vol_ok   = not use_vol or not has_vol or volume > vol_avg
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  High-Probability Filters
+// ═══════════════════════════════════════════════════════════════════════════════
+// VIX: yesterday's close (available at open)
+vix_val  = request.security("CBOE:VIX", "D", close[1], lookahead=barmerge.lookahead_on)
+vix_ok   = not use_vix or (not na(vix_val) and vix_val > vix_thresh)
+
+// Gap: compare today's open vs yesterday's close
+pd_close   = request.security(syminfo.tickerid, "D", close[1], lookahead=barmerge.lookahead_on)
+today_open = request.security(syminfo.tickerid, "D", open,     lookahead=barmerge.lookahead_on)
+gap_size   = (not na(pd_close) and pd_close > 0) ? math.abs(today_open - pd_close) / pd_close * 100 : 0.0
+gap_up     = not na(today_open) and not na(pd_close) and today_open > pd_close
+gap_ok     = not use_gap or gap_size >= gap_pct
+
+// OR size: range must be large enough to signal conviction
+or_range   = (or_done and not na(or_l) and or_l > 0) ? (or_h - or_l) / or_l * 100 : 0.0
+or_size_ok = not use_or_size or (or_done and or_range >= or_size_pct)
+
+hp_day = vix_ok and gap_ok and or_size_ok
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Bias
+// ═══════════════════════════════════════════════════════════════════════════════
+above_vwap = close > vwap_val
+ema_up     = fast_ema > slow_ema
+bull_bias  = above_vwap and ema_up
+bear_bias  = not above_vwap and not ema_up
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Crossovers — must remain at global scope
+// ═══════════════════════════════════════════════════════════════════════════════
+cross_or_up   = ta.crossover (close, or_h)
+cross_or_dn   = ta.crossunder(close, or_l)
+cross_vwap_up = ta.crossover (close, vwap_val)
+cross_vwap_dn = ta.crossunder(close, vwap_val)
+cross_ema_up  = ta.crossover (fast_ema, slow_ema)
+cross_ema_dn  = ta.crossunder(fast_ema, slow_ema)
+pb_bull       = low <= fast_ema and close > fast_ema and bull_bias
+pb_bear       = high >= fast_ema and close < fast_ema and bear_bias
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Signals — only fire on high-probability days
+// ═══════════════════════════════════════════════════════════════════════════════
+call_signal = can_enter and or_done and hp_day and bull_bias and vol_ok and
+              (cross_or_up or cross_vwap_up or cross_ema_up or pb_bull)
+
+put_signal  = can_enter and or_done and hp_day and bear_bias and vol_ok and
+              (cross_or_dn or cross_vwap_dn or cross_ema_dn or pb_bear)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Plots
+// ═══════════════════════════════════════════════════════════════════════════════
+plot(vwap_val, "VWAP",     color=color.purple, linewidth=2)
+plot(fast_ema, "Fast EMA", color=color.orange, linewidth=1)
+plot(slow_ema, "Slow EMA", color=color.aqua,   linewidth=1)
+
+or_h_p = plot(or_done and show_or ? or_h : na, "OR High",
+              color=color.lime, linewidth=1, style=plot.style_linebr)
+or_l_p = plot(or_done and show_or ? or_l : na, "OR Low",
+              color=color.red,  linewidth=1, style=plot.style_linebr)
+fill(or_h_p, or_l_p, color=color.new(color.yellow, 88), title="OR Zone")
+
+plotshape(call_signal, "CALL", shape.labelup,   location.belowbar,
+          color.lime, text="C", textcolor=color.black, size=size.small)
+plotshape(put_signal,  "PUT",  shape.labeldown, location.abovebar,
+          color.red,  text="P", textcolor=color.white, size=size.small)
+
+bgcolor(in_sess and bull_bias ? color.new(color.green, 92) : na, title="Bull Bias BG")
+bgcolor(in_sess and bear_bias ? color.new(color.red,   92) : na, title="Bear Bias BG")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Dashboard
+// ═══════════════════════════════════════════════════════════════════════════════
+var table dash = table.new(position.top_right, 2, 10,
+                            bgcolor=color.new(color.black, 15),
+                            border_color=color.new(color.gray, 50), border_width=1,
+                            frame_color=color.gray, frame_width=1)
+if barstate.islast
+    table.cell(dash, 0, 0, "0DTE SCALPER",
+               text_color=color.white, text_size=size.small,
+               bgcolor=color.new(color.navy, 0))
+    table.cell(dash, 1, 0, "STATUS",
+               text_color=color.white, text_size=size.small,
+               bgcolor=color.new(color.navy, 0))
+
+    vix_c = vix_ok ? color.lime : color.red
+    table.cell(dash, 0, 1, "VIX",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 1, str.tostring(math.round(vix_val, 1)) + (vix_ok ? "  OK" : "  LOW"),
+               text_color=vix_c, text_size=size.small)
+
+    gap_c   = gap_ok ? color.lime : color.orange
+    gap_dir = gap_up ? "+" : "-"
+    table.cell(dash, 0, 2, "GAP",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 2, gap_dir + str.tostring(math.round(gap_size, 2)) + "%" + (gap_ok ? "  OK" : ""),
+               text_color=gap_c, text_size=size.small)
+
+    or_c = or_size_ok ? color.lime : color.orange
+    table.cell(dash, 0, 3, "OR RANGE",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 3, str.tostring(math.round(or_range, 2)) + "%" + (or_size_ok ? "  OK" : ""),
+               text_color=or_c, text_size=size.small)
+
+    hp_c = hp_day ? color.lime : color.red
+    table.cell(dash, 0, 4, "HP DAY",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 4, hp_day ? "YES" : "NO",
+               text_color=hp_c, text_size=size.small)
+
+    bias_str = bull_bias ? "BULL" : bear_bias ? "BEAR" : "MIXED"
+    bias_c   = bull_bias ? color.lime : bear_bias ? color.red : color.gray
+    table.cell(dash, 0, 5, "BIAS",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 5, bias_str,
+               text_color=bias_c, text_size=size.small)
+
+    vwap_c = above_vwap ? color.lime : color.red
+    table.cell(dash, 0, 6, "VWAP",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 6, above_vwap ? "ABOVE" : "BELOW",
+               text_color=vwap_c, text_size=size.small)
+
+    ema_c = ema_up ? color.lime : color.red
+    table.cell(dash, 0, 7, "EMA TREND",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 7, ema_up ? "BULL" : "BEAR",
+               text_color=ema_c, text_size=size.small)
+
+    rsi_c = rsi_val > 60 ? color.lime : rsi_val < 40 ? color.red : color.gray
+    table.cell(dash, 0, 8, "RSI",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 8, str.tostring(math.round(rsi_val, 1)),
+               text_color=rsi_c, text_size=size.small)
+
+    sig_c   = call_signal ? color.lime : put_signal ? color.red : color.gray
+    sig_str = call_signal ? "CALL" : put_signal ? "PUT" : "---"
+    table.cell(dash, 0, 9, "SIGNAL",
+               text_color=color.silver, text_size=size.small)
+    table.cell(dash, 1, 9, sig_str,
+               text_color=sig_c, text_size=size.small)
